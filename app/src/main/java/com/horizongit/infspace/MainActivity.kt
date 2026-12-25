@@ -35,6 +35,7 @@ class MainActivity: Activity() {
  val mode=p.getInt("mode",0)
  val flight=mode==0
  val prefix="scene$mode."
+ val jump=JumpClock()
  val root=LinearLayout(this).apply{orientation=1;setBackgroundColor(bg)}
  setContentView(root)
  root.setOnApplyWindowInsetsListener { v,i -> v.setPadding(i.systemWindowInsetLeft,i.systemWindowInsetTop,i.systemWindowInsetRight,i.systemWindowInsetBottom);i }
@@ -44,7 +45,7 @@ class MainActivity: Activity() {
         var program=0
         var last=0L
         var time=0f
-        val names=listOf("bright","density","scale","angle","detail","offsetX","offsetY","motion","colorShift","glow","shape","accent","depth")
+        val names=listOf("bright","density","scale","angle","detail","offsetX","offsetY","motion","colorShift","glow","shape","accent","depth","aurora","parallax")
         val ids=HashMap<String,Int>()
         override fun onSurfaceCreated(gl:GL10?,config:EGLConfig?){
             program=GLES30.glCreateProgram()
@@ -59,7 +60,7 @@ class MainActivity: Activity() {
             attach(GLES30.GL_FRAGMENT_SHADER,assets.open("space.frag").bufferedReader().use{it.readText()})
             GLES30.glLinkProgram(program)
             GLES30.glUseProgram(program)
-            for(key in names+listOf("mode","t","res"))ids[key]=GLES30.glGetUniformLocation(program,key)
+            for(key in names+listOf("mode","t","res","warp","progress"))ids[key]=GLES30.glGetUniformLocation(program,key)
             GLES30.glUniform1f(ids.getValue("mode"),mode.toFloat())
         }
         override fun onSurfaceChanged(gl:GL10?,w:Int,h:Int){
@@ -68,11 +69,17 @@ class MainActivity: Activity() {
         }
         override fun onDrawFrame(gl:GL10?){
             val now=System.nanoTime()
-            time+=((now-last)*1e-9f).coerceIn(0f,.1f)*p.getInt(prefix+"speed",50)*.02f
+            val dt=if(last==0L)0f else ((now-last)*1e-9f).coerceIn(0f,.1f)
+            jump.step(dt,p.getInt(prefix+"duration",50),
+                if(p.getBoolean(prefix+"auto",false))p.getInt(prefix+"interval",35).coerceAtLeast(10) else 0,
+                p.getInt(prefix+"strength",85))
+            time+=dt*(p.getInt(prefix+"speed",50)*.02f+jump.boost)
+            GLES30.glUniform1f(ids.getValue("progress"),jump.progress)
+            GLES30.glUniform1f(ids.getValue("warp"),jump.boost)
             last=now
             GLES30.glUniform1f(ids.getValue("t"),time)
             for(key in names){
-                val base=when(key){"motion"->0;"bright","density"->70;"accent","depth"->55;else->50}
+                val base=when(key){"motion"->0;"bright","density"->70;"accent","depth","aurora"->55;"parallax"->70;else->50}
                 GLES30.glUniform1f(ids.getValue(key),p.getInt(prefix+key,base)*.01f)
             }
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES,0,3)
@@ -80,9 +87,12 @@ class MainActivity: Activity() {
     })
     renderMode=GLSurfaceView.RENDERMODE_WHEN_DIRTY
  }
+ preview.contentDescription="Запустить гиперпрыжок"
+ preview.setOnClickListener{jump.trigger()}
  val ph=minOf(dp(210),resources.displayMetrics.heightPixels/4)
  root.addView(preview,LinearLayout.LayoutParams(-1,ph))
  root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+ l.addView(label("Коснись превью для гиперпрыжка",14f,accent))
  val tabs=LinearLayout(this)
  l.addView(tabs)
  listOf("01  /  Поток","02  /  Галактика").forEachIndexed { i,name ->
@@ -134,9 +144,14 @@ class MainActivity: Activity() {
  controls.addView(label(if(flight)"Световые следы" else "Спираль и ядро",20f))
  fun slider(title:String,field:String,initial:Int=50,max:Int=100){
  val key=prefix+field
- val value=label("$title  ·  ${p.getInt(key,initial)}%",14f);controls.addView(value)
- controls.addView(SeekBar(this).apply{this.max=max;progress=p.getInt(key,initial);progressTintList=ColorStateList.valueOf(accent);thumbTintList=ColorStateList.valueOf(accent);setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
- override fun onProgressChanged(s:SeekBar?,v:Int,u:Boolean){p.edit().putInt(key,v).apply();value.text="$title  ·  $v%"}
+ fun caption(v:Int)=title+"  ·  "+when(field){
+    "duration"->"%.1f с".format(1.8f+.036f*v)
+    "interval"->"${v.coerceAtLeast(10)} с"
+    else->"$v%"
+ }
+ val value=label(caption(p.getInt(key,initial)),14f);controls.addView(value)
+ controls.addView(SeekBar(this).apply{this.max=max;if(field=="interval")min=10;progress=p.getInt(key,initial);progressTintList=ColorStateList.valueOf(accent);thumbTintList=ColorStateList.valueOf(accent);setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+ override fun onProgressChanged(s:SeekBar?,v:Int,u:Boolean){p.edit().putInt(key,v).apply();value.text=caption(v)}
  override fun onStartTrackingTouch(s:SeekBar?){};override fun onStopTrackingTouch(s:SeekBar?){} })})
  }
  slider(if(flight)"Скорость полёта" else "Скорость вращения","speed")
@@ -148,6 +163,7 @@ class MainActivity: Activity() {
  controls.addView(label("Свет и цвет",20f))
  slider(if(flight)"Оттенок лучей" else "Температура туманности","accent",55)
  slider(if(flight)"Звёзды вдали" else "Контраст пылевых полос","depth",55)
+ slider(if(flight)"Свет в центре" else "Сияние туманности","aurora",55)
  slider("Яркость","bright",70)
  slider("Плотность звёзд","density",70)
  slider(if(flight)"Ореол лучей" else "Сияние ядра","glow")
@@ -156,12 +172,24 @@ class MainActivity: Activity() {
  controls.addView(label("Камера",20f))
  slider("Центр по горизонтали","offsetX")
  slider("Центр по вертикали","offsetY")
+ slider("Параллакс","parallax",70)
  slider("Дрейф камеры","motion")
  controls.addView(Switch(this).apply{
     text="Реакция на наклон"
     isChecked=p.getBoolean(prefix+"gyro",true)
     setOnCheckedChangeListener{_,v->p.edit().putBoolean(prefix+"gyro",v).apply()}
  })
+ controls=card()
+ controls.addView(label("Гиперпрыжок",20f))
+ slider("Интенсивность","strength",85)
+ slider("Длительность","duration",50)
+ controls.addView(Switch(this).apply{
+    text="Автоматические прыжки"
+    isChecked=p.getBoolean(prefix+"auto",false)
+    setOnCheckedChangeListener{_,v->p.edit().putBoolean(prefix+"auto",v).apply()}
+ })
+ slider("Пауза","interval",35,120)
+ controls.addView(label("На рабочем столе коснись свободного места дважды. В режиме экономии автоматические прыжки отключены.",13f,accent))
  controls.addView(Button(this).apply {
     text="Сбросить эту сцену"
     setOnClickListener{
