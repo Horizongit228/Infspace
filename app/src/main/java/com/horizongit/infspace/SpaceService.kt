@@ -6,6 +6,33 @@ import android.hardware.*
 import android.opengl.*
 import android.content.Context
 import kotlin.math.*
+// Shared by the wallpaper and the live preview. Only visible time advances.
+internal class JumpClock {
+    @Volatile private var requested=false
+    var progress=0f
+        private set
+    var boost=0f
+        private set
+    private var idle=0f
+    private var active=false
+    private var duration=3f
+    fun trigger(){requested=true}
+    fun step(dt:Float, length:Int, interval:Int, strength:Int){
+        idle+=dt
+        val start=requested || (interval>0 && idle>=interval)
+        requested=false
+        if(!active && start){
+            duration=1.8f+.036f*length
+            active=true
+            progress=0f
+        }
+        if(!active)return
+        progress=(progress+dt/duration).coerceAtMost(1f)
+        val x=min(progress/.37f,(1f-progress)/.63f).coerceIn(0f,1f)
+        boost=.12f*strength*x*x*(3f-2f*x)
+        if(progress>=1f){active=false;idle=0f}
+    }
+}
 class SpaceService: WallpaperService() {
  override fun onCreateEngine(): Engine = Flight()
  inner class Flight: Engine(), SensorEventListener {
@@ -17,7 +44,11 @@ class SpaceService: WallpaperService() {
  @Volatile private var visible=false
  @Volatile private var tiltX=0f
  @Volatile private var tiltY=0f
- @Volatile private var boost=0f
+ private val jump=JumpClock()
+ private var lengthSetting=50
+ private var intervalSetting=0
+ private var strengthSetting=85
+ private var phaseLoc=0
  private var tap=0L
  private var display=EGL14.EGL_NO_DISPLAY
  private var context=EGL14.EGL_NO_CONTEXT
@@ -78,7 +109,7 @@ class SpaceService: WallpaperService() {
         fallback=true
     }
  }
- private val keys=arrayOf("bright","density","colorShift","glow","scale","shape","angle","motion","detail","offsetX","offsetY","accent","depth")
+ private val keys=arrayOf("bright","density","colorShift","glow","scale","shape","angle","motion","detail","offsetX","offsetY","accent","depth","aurora","parallax")
  private val values=FloatArray(keys.size)
  private val locations=IntArray(keys.size)
  private var mode=0
@@ -115,10 +146,13 @@ class SpaceService: WallpaperService() {
     requestRate=fps
     mode=p.getInt("mode",0)
     val prefix="scene$mode."
+    lengthSetting=p.getInt(prefix+"duration",50)
+    intervalSetting=if(p.getBoolean(prefix+"auto",false)&&!saving) p.getInt(prefix+"interval",35).coerceAtLeast(10) else 0
+    strengthSetting=p.getInt(prefix+"strength",85)
     speed=p.getInt(prefix+"speed",50)*.02f
     gyroEnabled=p.getBoolean(prefix+"gyro",true)
     keys.forEachIndexed { index,key ->
-        val initial=when(key){"bright","density"->70;"motion"->0;"accent","depth"->55;else->50}
+        val initial=when(key){"bright","density"->70;"motion"->0;"accent","depth","aurora"->55;"parallax"->70;else->50}
         values[index]=p.getInt(prefix+key,initial)*.01f
 
     }
@@ -140,8 +174,8 @@ class SpaceService: WallpaperService() {
  }
  val dt=if(last==0L)0f else ((now-last)/1e9).toFloat().coerceIn(0f,.05f)
  last=now
- boost*=exp(-dt*1.5f)
- time+=dt*(speed+boost)
+ jump.step(dt,lengthSetting,intervalSetting,strengthSetting)
+ time+=dt*(speed+jump.boost)
  if(width<=0 || height<=0)return
  val ultra=beginScene()
  val rw=if(ultra)ultraWidth else width
@@ -149,7 +183,8 @@ class SpaceService: WallpaperService() {
  GLES30.glViewport(0,0,rw,rh)
  GLES30.glUseProgram(program)
  GLES30.glUniform1f(timeLoc,time)
- GLES30.glUniform1f(warpLoc,boost)
+ GLES30.glUniform1f(warpLoc,jump.boost)
+ GLES30.glUniform1f(phaseLoc,jump.progress)
  GLES30.glUniform1f(modeLoc,mode.toFloat())
   for(i in keys.indices)GLES30.glUniform1f(locations[i],values[i])
  GLES30.glUniform2f(sizeLoc,rw.toFloat(),rh.toFloat())
@@ -175,7 +210,7 @@ class SpaceService: WallpaperService() {
  if(v&&p.getBoolean("scene"+p.getInt("mode",0)+".gyro",true))sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let{sensors.registerListener(this,it,SensorManager.SENSOR_DELAY_GAME)}
  h.post{clock.removeFrameCallback(frame);refresh=0L;last=0;nextFrame=0L;limited=false;requestRate=0;if(v)clock.postFrameCallback(frame)}
  }
- override fun onTouchEvent(e:MotionEvent){if(e.action==MotionEvent.ACTION_UP){val n=SystemClock.elapsedRealtime();if(n-tap<350)boost=12f;tap=n};super.onTouchEvent(e)}
+ override fun onTouchEvent(e:MotionEvent){if(e.action==MotionEvent.ACTION_UP){val n=SystemClock.elapsedRealtime();if(n-tap in 45L..350L){jump.trigger();tap=0L}else tap=n};super.onTouchEvent(e)}
  private val m=FloatArray(9)
  private val a=FloatArray(3)
  override fun onSensorChanged(e:SensorEvent){SensorManager.getRotationMatrixFromVector(m,e.values);SensorManager.getOrientation(m,a);tiltX=tiltX*.9f+a[2].coerceIn(-1f,1f)*.1f;tiltY=tiltY*.9f+a[1].coerceIn(-1f,1f)*.1f}
@@ -198,6 +233,7 @@ class SpaceService: WallpaperService() {
  program=GLES30.glCreateProgram();GLES30.glAttachShader(program,vs);GLES30.glAttachShader(program,fs);GLES30.glLinkProgram(program);val ok=IntArray(1);GLES30.glGetProgramiv(program,GLES30.GL_LINK_STATUS,ok,0);check(ok[0]!=0){GLES30.glGetProgramInfoLog(program)};GLES30.glDeleteShader(vs);GLES30.glDeleteShader(fs)
  keys.forEachIndexed { index,key -> locations[index]=GLES30.glGetUniformLocation(program,key) }
  timeLoc=GLES30.glGetUniformLocation(program,"t")
+ phaseLoc=GLES30.glGetUniformLocation(program,"progress")
  warpLoc=GLES30.glGetUniformLocation(program,"warp")
  modeLoc=GLES30.glGetUniformLocation(program,"mode")
  sizeLoc=GLES30.glGetUniformLocation(program,"res")
