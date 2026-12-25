@@ -3,7 +3,13 @@ precision highp float;
 uniform vec2 res,tilt;
 uniform float t,warp,bright,density,colorShift;
 out vec4 frag;
-uniform float accent,depth;
+uniform float accent,depth,aurora,parallax,progress;
+vec2 eye=vec2(0.);
+vec3 halo(vec2 p,float power){
+ float r=length(p);
+ float streak=exp(-abs(p.y)*760.-abs(p.x)*12.);
+ return power*(vec3(.17,.38,1.)*(.015/(.027+r)*exp(-r*5.)+.38*streak)+vec3(1.,.73,.56)*exp(-r*145.)*2.);
+}
 float h(vec2 p){vec3 s=fract(p.xyx*vec3(.1031,.103,.0973));s+=dot(s,s.yzx+33.33);return fract((s.x+s.y)*s.z);}
 float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+1.),f.x),f.y);}
 float fb(vec2 p){float a=0.,w=.5;for(int i=0;i<4;i++){a+=w*n(p);p=mat2(1.6,1.2,-1.2,1.6)*p;w*=.5;}return a;}
@@ -56,6 +62,11 @@ vec3 flight(vec2 p){
   vec2 v=p*(84.-72.*z);
   c+=density*depth*vec3(.41,.61,1.)*dust(v+floor(t*.21))*z*(1.-z)*2.;
  }
+ if(aurora>.001){
+    float a=atan(p.y,p.x);
+    float band=n(vec2(4.*cos(a),4.*sin(a)+t*.055));
+    c+=aurora*(halo(p,.6+.13*sin(t*2.))+vec3(.09,.14,.52)*band*exp(-r*7.));
+ }
  return c;
 }
 vec3 galaxy(vec2 p){
@@ -83,7 +94,14 @@ vec3 galaxy(vec2 p){
  float lane=abs(fine-.45+.15*(coarse-.5));
  c*=1.-depth*.81*exp(-lane*15.)*smoothstep(.018,.105,r);
  c+=vec3(.94,.72,1.)*haze*smoothstep(.65,.86,silk)*1.2;
- vec2 stars=rot(t*.009)*p;
+ c+=halo(p,aurora*(.77+.23*sin(t*.71)));
+ vec2 stars=rot(t*.009)*(p+eye*.12);
+ if(aurora>.001){
+   vec2 v=rot(-.42)*(p-eye*.064);
+   float fil=fb(v*8.+vec2(t*.018,1.));
+   float arc=abs(v.y-.19*sin(v.x*6.+.34*sin(t*.17))+.31+.14*(fil-.5));
+   c+=aurora*vec3(.11,.39,.95)*exp(-arc*24.)*fil*fil;
+ }
  vec2 st=stars*23.;
  vec2 id=floor(st);
  if(h(id)>.92){
@@ -94,14 +112,40 @@ vec3 galaxy(vec2 p){
  float pulse=.8+.2*sin(t*1.8+h(id)*120.);
  c+=step(.92,h(id))*pulse*density*vec3(.72,.84,1.)*(exp(-l*88.)*4.+glow*(spikes+.37*exp(-l*18.)));
  }
- c+=density*(dust(stars*152.)*.75+dust(stars*390.)*.6+3.*dust(disk*112.)*haze)*vec3(.94,.88,1.);
+ c+=density*(dust(stars*152.)*.75+dust((p-eye*.04)*390.)*.6+3.*dust(disk*112.)*haze)*vec3(.94,.88,1.);
  return c;
+}
+// Radial streaks with periodic lane IDs; no seam across the negative x axis.
+vec3 tunnel(vec2 p,float energy){
+ float r=max(.0001,length(p));
+ float a=atan(p.y,p.x)/TAU+.5;
+ vec3 rays=vec3(0.);
+ for(int j=0;j<3;j++){
+   float k=float(j);
+   float count=96.+k*79.;
+   float x=(a+.028*progress+.012*sin(6.*r-4.*progress))*count;
+   vec2 id=vec2(mod(floor(x),count),k+41.);
+   float f=h(id);
+   float line=abs(fract(x)-.5);
+   float aa=clamp(count/(TAU*r*res.y),.0,.5);
+   float sweep=fract(log(.025+r)*.65-progress*(3.+f)+h(id+9.));
+   float gate=smoothstep(.02,.27,sweep)*(1.-smoothstep(.3,.98,sweep));
+   vec3 tint=mix(vec3(.04,.48,1.),vec3(.76,.21,1.),f);
+   rays+=tint*gate*(.08+f*f)*(exp(-line/(.036+.4*aa))*.108/(.036+.4*aa)+.26*exp(-line*5.));
+ }
+ float front=abs(r-.61*smoothstep(.16,.82,progress));
+ return energy*(rays*smoothstep(.025,.25,r)*(.35+density)+halo(p,1.5)
+   +vec3(.19,.53,1.)*exp(-front*72.)*.46);
 }
 void main(){
  vec2 p=(gl_FragCoord.xy-.5*res)/res.y-vec2(offsetX-.5,offsetY-.5)*vec2(.34,.72);
- p+=tilt*.069+motion*.047*vec2(sin(t*.15),sin(t*.11));
+ eye=parallax*(tilt+motion*.45*vec2(sin(t*.15),sin(t*.11)));
+ p+=eye*.097;
+ float energy=warp/12.;
+ if(energy>.001)p=rot(energy*.24)*p*(1.+.21*energy);
  vec3 c;
  if(mode<.5)c=flight(rot(t*(angle-.5)*.24)*p*exp2(.5-detail));
  else c=galaxy(p/(1.+warp*.038));
+ if(energy>.001)c=c*(1.-.46*energy)+tunnel(p,energy);
  frag=vec4(1.-exp(-c*bright*2.15),1.);
 }
