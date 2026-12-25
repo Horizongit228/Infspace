@@ -20,8 +20,8 @@ class MainActivity: Activity() {
  val l=LinearLayout(this).apply{orientation=1;setPadding(dp(22),dp(48),dp(22),dp(32))}
  scroll.addView(l);setContentView(scroll)
  fun label(s:String,size:Float,color:Int=Color.WHITE)=TextView(this).apply{text=s;textSize=size;setTextColor(color);setPadding(0,dp(8),0,dp(8))}
- l.addView(label("I N F I N I T Y   /   0 2",13f,accent))
- l.addView(label("Beyond the stars",34f).apply{typeface=Typeface.DEFAULT_BOLD})
+ l.addView(label("I N F I N I T Y   /   0 4",13f,accent))
+ l.addView(label("Глубокий космос",34f).apply{typeface=Typeface.DEFAULT_BOLD})
  l.addView(label("Бесконечное путешествие по Вселенной",15f,0xffaab1cc.toInt()))
  fun card():LinearLayout=LinearLayout(this).apply{orientation=1;background=rounded(0xff171b32.toInt());setPadding(dp(16),dp(12),dp(16),dp(12));l.addView(this,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(12)})}
  val controls=card();controls.addView(label("Параметры полёта",20f))
@@ -36,6 +36,13 @@ class MainActivity: Activity() {
  val group=RadioGroup(this).apply{orientation=RadioGroup.HORIZONTAL}
  for(fps in listOf(30,60,120)){group.addView(RadioButton(this).apply{id=View.generateViewId();text="$fps FPS";setTextColor(Color.WHITE);buttonTintList=ColorStateList.valueOf(accent);isChecked=p.getInt("fps",120)==fps;setOnClickListener{p.edit().putInt("fps",fps).apply()}})}
  performance.addView(group)
+ performance.addView(Switch(this).apply {
+    text="Рендеринг в 4K"
+    setTextColor(Color.WHITE)
+    isChecked=p.getBoolean("ultra",true)
+    setOnCheckedChangeListener { _,v -> p.edit().putBoolean("ultra",v).apply() }
+ })
+ performance.addView(label("Кадр 2160 × 3840 подгоняется под экран. Для большей плавности отключи 4K. При экономии энергии используется разрешение экрана.",13f,0xffaab1cc.toInt()))
  performance.addView(Switch(this).apply{text="Реакция на наклон";setTextColor(Color.WHITE);isChecked=p.getBoolean("gyro",true);setOnCheckedChangeListener{_,v->p.edit().putBoolean("gyro",v).apply()}})
  performance.addView(label("Двойное касание — гиперпрыжок. В режиме экономии частота снижается до 30 FPS.",13f,0xffaab1cc.toInt()))
  l.addView(Button(this).apply{text="НАЧАТЬ ПУТЕШЕСТВИЕ";setTextColor(bg);background=rounded(accent);setOnClickListener{startActivity(Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,ComponentName(this@MainActivity,SpaceService::class.java))) }},LinearLayout.LayoutParams(-1,dp(58)).apply{topMargin=dp(20)})
