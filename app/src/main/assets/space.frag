@@ -17,52 +17,66 @@ float dust(vec2 p){
  float s=.048+.044*v;
  return exp(-dot(d,d)/(s*s))*v*v;
 }
+
+uniform float mode, glow, scale, shape, angle, motion, detail, offsetX, offsetY;
+const float TAU=6.2831853;
+vec3 flight(vec2 p){
+ float r=max(length(p),.00001);
+ float az=atan(p.y,p.x)/TAU+.5;
+ vec3 c=vec3(0.);
+ // Periodic angular lanes with independently seeded depths.
+ for(int i=0;i<5;i++){
+  float count=54.+float(i)*17.;
+  float x=az*count;
+  vec2 id=vec2(mod(floor(x),count),float(i)*73.);
+  float phase=t*(.39+.22*h(id+2.))+h(id+8.);
+  float z=fract(phase);
+  id.y+=floor(phase)*311.;
+  if(h(id+9.)>density)continue;
+  float rad=.041/(1.059-z);
+  float thick=(.00012+rad*rad*.018)*(.25+scale*1.5);
+  float len=(.42+.7*h(id+41.))*rad*(.045+shape*.53+warp*.032);
+  float side=(fract(x)-.18-.64*h(id+3.))*TAU*r/count;
+  float along=r-rad;
+  float u=clamp(1.+along/len,0.,1.);
+  vec2 delta=vec2(side,along-clamp(along,-len,0.));
+  float d=length(delta)/thick;
+  float light=smoothstep(.04,.21,z)*(1.-smoothstep(.955,1.,z))*(.06+1.32*h(id+1.))*smoothstep(.047,.19,rad);
+  vec3 tail=vec3(.11,.38,1.);
+  vec3 head=mix(vec3(1.,.17,.085),tail,smoothstep(.54,.82,h(id+7.)+colorShift-.5));
+  vec3 hue=mix(tail,head,smoothstep(.12,.95,u));
+  c+=light*u*((hue+vec3(.77))*exp(-d*d/(.2+u))*3.6+glow*hue*(exp(-d*.37)*1.7+.25*exp(-length(vec2(side,along))/(thick*8.))));
+ }
+ return c;
+}
+vec3 galaxy(vec2 p){
+ vec2 disk=rot((angle-.5)*3.14+.59)*p*exp2(1.-scale*2.);
+ disk.y*=1.+shape*1.55;
+ float r=length(disk);
+ float twist=log(.038+r)*(1.1+detail*1.35)-t*.026;
+ vec2 q=rot(twist)*disk;
+ float coarse=fb(q*9.+23.);
+ float fine=fb(disk*32.+coarse*2.+q*4.);
+ float silk=fb(disk*156.+fine*2.);
+ float arm=.5+.5*cos(2.*atan(q.y,q.x)+coarse*4.+fine*.8);
+ float knots=(.24+fine)*( .4+silk)*(.5+coarse);
+ float haze=exp(-r*4.9)*(.44+arm*.76)*knots;
+ float dark=smoothstep(.27,.64,coarse*.6+fine*.4);
+ vec3 neb=mix(vec3(.26,.26,.88),vec3(.82,.34,.61),.5+.45*sin(colorShift*6.28+r*7.+coarse*3.));
+ vec3 c=vec3(.012,.012,.048)+neb*haze*(.29+1.54*dark);
+ c+=vec3(.45,.54,1.)*pow(max(0.,silk),4.)*haze*3.;
+ c+=vec3(1.,.52,.38)*exp(-r*18.)*(.25+glow*2.6)*(.42+fine);
+ c+=vec3(1.,.85,.59)*exp(-r*74.)*glow*7.;
+ c+=vec3(.19,.27,.68)*smoothstep(.34,.79,fb(p*6.+coarse*.45+9.))*smoothstep(-.24,.5,p.y)*.52;
+ vec2 stars=rot(t*.009)*p;
+ c+=density*(dust(stars*152.)*.75+dust(stars*390.)*.6+3.*dust(disk*112.)*haze)*vec3(.94,.88,1.);
+ return c;
+}
 void main(){
- vec2 uv=(gl_FragCoord.xy-.5*res)/res.y;
- float jump=smoothstep(0.,11.,warp);
- vec2 drift=vec2(sin(.054*t),cos(.042*t))*.038+tilt*.055;
- vec2 p=uv+drift;
- float r=length(p);
- vec2 q=rot(.64)*p*4.3+vec2(t*.032,.16*sin(t*.074));
- float a=fb(q+3.1);
- float b=fb(q*2.5+vec2(a,-a)*2.6);
- float w=q.y+.34*sin(q.x*1.7)+1.8*(a-.5)+.63*(b-.46);
- float core=exp(-abs(w)*2.3);
- float lace=fb(q*7.+b*3.);
- float fog=core*(.28+b*1.6)*(.26+lace);
- float shade=smoothstep(.24,.62,lace+.2*(b-.5));
- vec3 blue=mix(vec3(.065,.27,1.),vec3(.66,.08,.85),.5+.5*sin(6.283*colorShift-1.5+t*.046+q.x*1.7));
- vec3 c=vec3(.002,.004,.015)+blue*(.035+fog*.59)*(.17+.83*shade);
- c+=vec3(.37,.78,1.)*pow(fog,3.)*shade*.48;
- c+=vec3(.86,.38,.26)*exp(-abs(w-.14)*10.)*shade*lace*.38;
- c*=.26+.74*smoothstep(.005,.14,abs(w+.16*lace));
- vec2 gal=rot(-.67)*(p-vec2(.071*sin(.07*t),.235+.065*cos(t*.046)));
- gal.y*=2.35;
- float gr=length(gal);
- float arm=.5+.5*cos(2.*atan(gal.y,gal.x)-5.5*log(gr+.009)+lace*2.7+t*.055);
- c+=exp(-gr*13.)*(vec3(.41,.43,1.)*arm*arm*(.23+lace)+vec3(1.6,.92,.52)*exp(-gr*48.)*1.8);
- c+=density*(.14+core*.95)*vec3(.85,.84,1.)*(dust(p*203.)+.6*dust(p*357.));
- for(int j=0;j<6;j++){
-  float k=float(j),phase=t*.068+k/6.,z=1.-fract(phase);
-  float sc=65.*(z+.052);
-  vec2 st=(p+drift*.25*(1.-z))*sc;
-  vec2 id=floor(st)+vec2(k*73.,floor(phase)*17.);
-  float v=h(id);
-  if(v>=density*.42)continue;
-  vec2 d=fract(st)-.5-(vec2(h(id+7.),h(id+22.))-.5)*.53;
-  vec2 dir=p/max(.0001,r);
-  d-=dir*clamp(dot(d,dir),-min(.21,r*(.08+jump*1.65)),0.);
-  float sz=.009+.022*h(id+32.)+.000005*sc;
-  float dist=dot(d,d)/(sz*sz);
-  float fade=smoothstep(.055,.24,z)*(1.-smoothstep(.8,1.,z));
-  vec3 hue=mix(vec3(.48,.72,1.),vec3(1.,.79,.56),h(id+9.));
-  float flare=exp(-min(abs(d.x),abs(d.y))*190.-length(d)*22.)*step(.96,h(id+42.));
-  c+=hue*fade*(2.8*exp(-dist)+.19*exp(-dist*.065)+flare);
- }
- if(jump>.001){
-  float ray=n(vec2(atan(p.y,p.x)*157.,1.+t*.03));
-  c+=vec3(.22,.53,1.)*jump*(pow(ray,9.)*2.2*smoothstep(.025,.31,r)+.11/(.13+r*8.));
- }
- c*=1.-.33*smoothstep(.23,.65,r);
- frag=vec4(1.-exp(-c*(.22+bright*1.95))+(h(gl_FragCoord.xy)-.5)/255.,1.);
+ vec2 p=(gl_FragCoord.xy-.5*res)/res.y-vec2(offsetX-.5,offsetY-.5)*vec2(.34,.72);
+ p+=tilt*.069+motion*.047*vec2(sin(t*.15),sin(t*.11));
+ vec3 c;
+ if(mode<.5)c=flight(rot(t*(angle-.5)*.24)*p*exp2(.5-detail));
+ else c=galaxy(p/(1.+warp*.038));
+ frag=vec4(1.-exp(-c*bright*2.15),1.);
 }
