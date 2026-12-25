@@ -42,7 +42,7 @@ class SpaceService: WallpaperService() {
  }
 
  private fun beginScene():Boolean{
-    if(!p.getBoolean("ultra",true)||power.isPowerSaveMode){
+    if(!wantUltra||saving||limited){
         if(target[0]!=0) clearTarget()
         return false
     }
@@ -78,33 +78,68 @@ class SpaceService: WallpaperService() {
         fallback=true
     }
  }
- private val keys=arrayOf("bright","density","colorShift","glow","scale","shape","angle","motion","detail","offsetX","offsetY")
+ private val keys=arrayOf("bright","density","colorShift","glow","scale","shape","angle","motion","detail","offsetX","offsetY","accent","depth")
  private val values=FloatArray(keys.size)
  private val locations=IntArray(keys.size)
  private var mode=0
  private var speed=1f
  private var refresh=0L
  private var gyroEnabled=true
+ private var saving=false
+ private var wantUltra=true
+ private var adaptive=false
+ private var limited=false
+ private var fps=120
+ private var nextFrame=0L
+ private var sampleStart=0L
+ private var frames=0
+ private var slowWindows=0
+ private var timeLoc=0
+ private var warpLoc=0
+ private var tiltLoc=0
+ private var sizeLoc=0
+ private var modeLoc=0
+ private var requestRate=0
+ private val clock by lazy { Choreographer.getInstance() }
  private fun readSettings(now:Long){
     if(now<refresh)return
-    refresh=now+120_000_000L
+    refresh=now+250_000_000L
+    saving=power.isPowerSaveMode
+    wantUltra=p.getBoolean("ultra",true)
+    adaptive=p.getBoolean("adaptive",false)
+    fps=if(saving)30 else p.getInt("fps",120).coerceIn(30,120)
+    if(!adaptive || !wantUltra || requestRate!=fps) limited=false
+    if(requestRate!=fps && Build.VERSION.SDK_INT>=30){
+        runCatching { surfaceHolder.surface.setFrameRate(fps.toFloat(),Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
+    }
+    requestRate=fps
     mode=p.getInt("mode",0)
     val prefix="scene$mode."
     speed=p.getInt(prefix+"speed",50)*.02f
     gyroEnabled=p.getBoolean(prefix+"gyro",true)
     keys.forEachIndexed { index,key ->
-        val initial=when(key){"bright","density"->70;"motion"->0;else->50}
+        val initial=when(key){"bright","density"->70;"motion"->0;"accent","depth"->55;else->50}
         values[index]=p.getInt(prefix+key,initial)*.01f
-        locations[index]=GLES30.glGetUniformLocation(program,key)
+
     }
  }
- private val frame=object:Runnable { override fun run(){
+ private val frame=object:Choreographer.FrameCallback { override fun doFrame(now:Long){
  if(!visible || program==0)return
- val now=System.nanoTime()
+ readSettings(now)
+ val interval=1_000_000_000L/fps
+ if(now+750_000L<nextFrame){clock.postFrameCallback(this);return}
+ nextFrame=if(nextFrame==0L || now-nextFrame>interval/2)now+interval else nextFrame+interval
+ if(last==0L){sampleStart=now;frames=0;slowWindows=0}
+ frames++
+ if(now-sampleStart>=2_000_000_000L){
+    val actual=frames*1e9/(now-sampleStart)
+    slowWindows=if(actual<fps*.81 && !saving && wantUltra)slowWindows+1 else 0
+    if(adaptive && slowWindows>=2)limited=true
+    frames=0
+    sampleStart=now
+ }
  val dt=if(last==0L)0f else ((now-last)/1e9).toFloat().coerceIn(0f,.05f)
  last=now
- val fps=if(power.isPowerSaveMode)30 else p.getInt("fps",120).coerceIn(30,120)
- readSettings(now)
  boost*=exp(-dt*1.5f)
  time+=dt*(speed+boost)
  if(width<=0 || height<=0)return
@@ -113,31 +148,40 @@ class SpaceService: WallpaperService() {
  val rh=if(ultra)ultraHeight else height
  GLES30.glViewport(0,0,rw,rh)
  GLES30.glUseProgram(program)
- fun u(n:String,v:Float)=GLES30.glUniform1f(GLES30.glGetUniformLocation(program,n),v)
- u("t",time);u("warp",boost);u("mode",mode.toFloat())
- for(i in keys.indices)GLES30.glUniform1f(locations[i],values[i])
- GLES30.glUniform2f(GLES30.glGetUniformLocation(program,"res"),rw.toFloat(),rh.toFloat())
- GLES30.glUniform2f(GLES30.glGetUniformLocation(program,"tilt"),if(gyroEnabled) tiltX else 0f,if(gyroEnabled) tiltY else 0f)
+ GLES30.glUniform1f(timeLoc,time)
+ GLES30.glUniform1f(warpLoc,boost)
+ GLES30.glUniform1f(modeLoc,mode.toFloat())
+  for(i in keys.indices)GLES30.glUniform1f(locations[i],values[i])
+ GLES30.glUniform2f(sizeLoc,rw.toFloat(),rh.toFloat())
+ GLES30.glUniform2f(tiltLoc,if(gyroEnabled) tiltX else 0f,if(gyroEnabled) tiltY else 0f)
+ if(ultra){
+    val cover=min(rw.toDouble()/width,rh.toDouble()/height)
+    val x=max(0,((rw-width*cover)/2).roundToInt()-1)
+    val y=max(0,((rh-height*cover)/2).roundToInt()-1)
+    GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+    GLES30.glScissor(x,y,rw-2*x,rh-2*y)
+ }
  GLES30.glDrawArrays(GLES30.GL_TRIANGLES,0,3)
- if(ultra)present()
+ if(ultra){GLES30.glDisable(GLES30.GL_SCISSOR_TEST);present()}
  if(!EGL14.eglSwapBuffers(display,surface)){visible=false;return}
- val elapsed=(System.nanoTime()-now)/1000000
- h.postDelayed(this,(1000L/fps-elapsed).coerceAtLeast(0))
+ if(visible)clock.postFrameCallback(this)
  }}
  override fun onCreate(holder:SurfaceHolder){super.onCreate(holder);setTouchEventsEnabled(true)}
  override fun onSurfaceChanged(holder:SurfaceHolder,format:Int,w:Int,ht:Int){super.onSurfaceChanged(holder,format,w,ht)
  if(Build.VERSION.SDK_INT>=30) try{holder.surface.setFrameRate(p.getInt("fps",120).toFloat(),Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)}catch(_:Exception){}
- h.post{h.removeCallbacks(frame);width=w;height=ht;release();init(holder.surface);refresh=0L;last=0;if(visible)h.post(frame)}
+ h.post{clock.removeFrameCallback(frame);width=w;height=ht;release();init(holder.surface);refresh=0L;last=0;nextFrame=0L;limited=false;requestRate=0;if(visible)clock.postFrameCallback(frame)}
  }
  override fun onVisibilityChanged(v:Boolean){visible=v;sensors.unregisterListener(this)
  if(v&&p.getBoolean("scene"+p.getInt("mode",0)+".gyro",true))sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let{sensors.registerListener(this,it,SensorManager.SENSOR_DELAY_GAME)}
- h.post{h.removeCallbacks(frame);refresh=0L;last=0;if(v)h.post(frame)}
+ h.post{clock.removeFrameCallback(frame);refresh=0L;last=0;nextFrame=0L;limited=false;requestRate=0;if(v)clock.postFrameCallback(frame)}
  }
  override fun onTouchEvent(e:MotionEvent){if(e.action==MotionEvent.ACTION_UP){val n=SystemClock.elapsedRealtime();if(n-tap<350)boost=12f;tap=n};super.onTouchEvent(e)}
- override fun onSensorChanged(e:SensorEvent){val m=FloatArray(9);val a=FloatArray(3);SensorManager.getRotationMatrixFromVector(m,e.values);SensorManager.getOrientation(m,a);tiltX=tiltX*.9f+a[2].coerceIn(-1f,1f)*.1f;tiltY=tiltY*.9f+a[1].coerceIn(-1f,1f)*.1f}
+ private val m=FloatArray(9)
+ private val a=FloatArray(3)
+ override fun onSensorChanged(e:SensorEvent){SensorManager.getRotationMatrixFromVector(m,e.values);SensorManager.getOrientation(m,a);tiltX=tiltX*.9f+a[2].coerceIn(-1f,1f)*.1f;tiltY=tiltY*.9f+a[1].coerceIn(-1f,1f)*.1f}
  override fun onAccuracyChanged(s:Sensor?,a:Int){}
- override fun onSurfaceDestroyed(holder:SurfaceHolder){visible=false;sensors.unregisterListener(this);h.post{h.removeCallbacks(frame);release()};super.onSurfaceDestroyed(holder)}
- override fun onDestroy(){visible=false;sensors.unregisterListener(this);h.post{h.removeCallbacks(frame);release();thread.quitSafely()};super.onDestroy()}
+ override fun onSurfaceDestroyed(holder:SurfaceHolder){visible=false;sensors.unregisterListener(this);h.post{clock.removeFrameCallback(frame);release()};super.onSurfaceDestroyed(holder)}
+ override fun onDestroy(){visible=false;sensors.unregisterListener(this);h.post{clock.removeFrameCallback(frame);release();thread.quitSafely()};super.onDestroy()}
  private fun init(window:Surface){
  display=EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
  check(EGL14.eglInitialize(display,IntArray(2),0,IntArray(2),0))
@@ -152,6 +196,12 @@ class SpaceService: WallpaperService() {
  val vs=shader(GLES30.GL_VERTEX_SHADER,"#version 300 es\nvoid main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0,1);}")
  val fs=shader(GLES30.GL_FRAGMENT_SHADER,assets.open("space.frag").bufferedReader().use{it.readText()})
  program=GLES30.glCreateProgram();GLES30.glAttachShader(program,vs);GLES30.glAttachShader(program,fs);GLES30.glLinkProgram(program);val ok=IntArray(1);GLES30.glGetProgramiv(program,GLES30.GL_LINK_STATUS,ok,0);check(ok[0]!=0){GLES30.glGetProgramInfoLog(program)};GLES30.glDeleteShader(vs);GLES30.glDeleteShader(fs)
+ keys.forEachIndexed { index,key -> locations[index]=GLES30.glGetUniformLocation(program,key) }
+ timeLoc=GLES30.glGetUniformLocation(program,"t")
+ warpLoc=GLES30.glGetUniformLocation(program,"warp")
+ modeLoc=GLES30.glGetUniformLocation(program,"mode")
+ sizeLoc=GLES30.glGetUniformLocation(program,"res")
+ tiltLoc=GLES30.glGetUniformLocation(program,"tilt")
  }
  private fun release(){if(display!=EGL14.EGL_NO_DISPLAY){if(target[0]!=0)clearTarget();fallback=false;if(program!=0)GLES30.glDeleteProgram(program);EGL14.eglMakeCurrent(display,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_CONTEXT);if(surface!=EGL14.EGL_NO_SURFACE)EGL14.eglDestroySurface(display,surface);if(context!=EGL14.EGL_NO_CONTEXT)EGL14.eglDestroyContext(display,context);EGL14.eglTerminate(display)};program=0;display=EGL14.EGL_NO_DISPLAY;surface=EGL14.EGL_NO_SURFACE;context=EGL14.EGL_NO_CONTEXT}
  }
